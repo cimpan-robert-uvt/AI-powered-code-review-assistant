@@ -1,0 +1,4 @@
+radon>=5.3.0
+flake8>=6.0.0
+requests>=2.30.0
+# Optional: install with `pip install -r requirements.txt` to enable cyclomatic complexity and linting checks
