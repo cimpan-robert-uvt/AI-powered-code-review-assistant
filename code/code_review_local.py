@@ -196,29 +196,27 @@ def call_local_llm(
         return "Error: Could not parse the response from the model."
 
 
-def build_json_prompt(
-    filename: str, code: str, static_findings: List[str], review_type: str
+def build_text_prompt(
+    filename: str,
+    code: str,
+    static_findings: List[str],
+    review_type: str,
+    custom_guidelines: str,
 ) -> str:
     """
-    Builds the structured prompt for the LLM, requesting JSON output.
-    This version re-prioritizes the tasks to find new bugs first.
+    Builds a simple text-based prompt for the LLM.
     """
     findings_str = (
         "\n".join(f"- {s}" for s in static_findings) if static_findings else "None"
     )
 
     prompt = f"""
-You are an expert Python code reviewer. Your ONLY output MUST be a strict JSON array.
-Do not write any text, markdown, or comments before or after the JSON array.
-
-**JSON Rules:**
-- All strings must be in double quotes.
-- Newlines inside strings must be escaped (e.g., "line one\\nline two").
-- **No comments (// or #) are allowed.**
+You are an expert Python code reviewer.
 
 **Review Request:**
 - **File:** {filename}
 - **Review Type:** {review_type}
+- **Custom Guidelines:** {custom_guidelines}
 - **Static Findings:** {findings_str}
 
 **Code to Review:**
@@ -226,67 +224,29 @@ Do not write any text, markdown, or comments before or after the JSON array.
 {code}
 ---
 
-**Your Task (Order is important):**
-1.  **CRITICAL:** First, perform your own independent analysis of the "Code to Review"
-    to find logical bugs, security flaws, or Python pitfalls (like mutable default
-    arguments) that the "Static Findings" list *missed*.
-2.  **SECOND:** Review the items in the "Static Findings" list and provide
-    recommendations for them.
-3.  If no issues are found, return an empty array [].
+**Your Task:**
+1.  First, provide a critical analysis of the "Static Findings."
+2.  Second, try to find any new logical bugs (like mutable default arguments)
+    that the static analysis *missed*.
+3.  Respond with a concise, human-readable review. Do not use JSON.
 
-**JSON Output Format:**
-[
-  {{
-    "line_number": <int>,
-    "finding_type": "<Bug | Readability | Security | Logic>",
-    "recommendation": "Your clear explanation of the issue and *why* it's a problem.",
-    "effort_to_fix": "<Low | Medium | High>"
-  }}
-]
-
-JSON Array:
+**AI Review:**
 """
     return textwrap.dedent(prompt)
 
 
-def parse_and_print_review(llm_response: str, file_path: str):
+def print_llm_review(llm_response: str):
     """
-    Tries to parse the LLM response as JSON and print a structured report.
-    Falls back to printing the raw text if parsing fails.
+    Prints the raw, plain-text review from the LLM.
     """
-    print("\n--- AI Code Review ---\n")
-    try:
-        # Clean the response in case the LLM wrapped it in markdown
-        if llm_response.startswith("```json"):
-            llm_response = llm_response.split("```json", 1)[1].rsplit("```", 1)[0]
+    print("\n--- AI Code Review ---")
 
-        # Trim whitespace
-        llm_response = llm_response.strip()
-
-        findings = json.loads(llm_response)
-
-        if not findings:
-            print("✅ No issues found by AI reviewer.")
-            return
-
-        print(f"Found {len(findings)} potential issues:")
-        for i, item in enumerate(findings, 1):
-            print(f"\n--- Finding {i} ---")
-            print(f"  File: {file_path} (Line: {item.get('line_number', 'N/A')})")
-            print(f"  Type: {item.get('finding_type', 'N/A')}")
-            print(f"  Effort: {item.get('effort_to_fix', 'N/A')}")
-            print("\n  Recommendation:")
-            print(textwrap.indent(item.get("recommendation", "None"), "    "))
-
-            # --- "Suggested Fix" section is now removed ---
-
-    except json.JSONDecodeError as e:
-        print(f"Could not parse JSON response: {e}")
-        print("Showing raw output from LLM:")
+    # If the API call failed, the response will start with "Error:"
+    if llm_response.startswith("Error:"):
         print(llm_response)
-    except Exception as e:
-        print(f"An error occurred while printing the review: {e}")
-        print("\nRaw LLM Output:\n", llm_response)
+    else:
+        # Just print the raw text, it's already in a readable format.
+        print(llm_response)
 
 
 def main(args):
@@ -294,25 +254,35 @@ def main(args):
         print(f"File not found: {args.file_path}")
         return
 
-    # 1. Get the code for the LLM (prefer diff, fallback to full file)
     code_to_review, review_type = get_code_to_review(args.file_path)
 
-    # 2. Run static checks on the *full file* for context
     with open(args.file_path, "r", encoding="utf-8") as f:
         full_code = f.read()
-    static_issues = get_static_findings(args.file_path, full_code)
 
-    # 3. Build the new JSON-focused prompt
-    prompt = build_json_prompt(
-        os.path.basename(args.file_path), code_to_review, static_issues, review_type
+    # --- NEW ROBUST LOGIC ---
+    print("\n--- Static Analysis Findings ---")
+    static_issues = get_static_findings(args.file_path, full_code)
+    if static_issues:
+        for issue in static_issues:
+            print(f"- {issue}")
+    else:
+        print("✅ No static issues found.")
+    # --- END NEW LOGIC ---
+
+    # Build the new text-based prompt
+    prompt = build_text_prompt(
+        os.path.basename(args.file_path),
+        code_to_review,
+        static_issues,
+        review_type,
+        args.rules,  # We still pass the custom guidelines
     )
 
-    # 4. Call the LLM
     llm_response = call_local_llm(prompt, api_url=args.api_url, model_name=args.model)
 
-    # 5. Parse and print the structured review
     if llm_response:
-        parse_and_print_review(llm_response, args.file_path)
+        # Call the new, simple print function
+        print_llm_review(llm_response)
 
 
 if __name__ == "__main__":
@@ -330,6 +300,12 @@ if __name__ == "__main__":
         "--model",
         default="Phi-3 Mini Instruct",
         help="The name of the model to use. Defaults to 'Phi-3 Mini Instruct'.",
+    )
+
+    parser.add_argument(
+        "--rules",
+        default="Follow standard PEP8 guidelines.",  # A default rule
+        help="A string of custom coding guidelines to enforce.",
     )
 
     args = parser.parse_args()

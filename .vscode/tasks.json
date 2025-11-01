@@ -4,7 +4,7 @@
         {
             "label": "AI Code Review (Local)",
             "type": "shell",
-            "command": "python",
+            "command": "${command:python.interpreterPath}",
             "args": [
                 "${workspaceFolder}/code/code_review_local.py",
                 "${file}"
